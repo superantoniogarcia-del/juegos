@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="es">
 <head>
+<link rel="icon" href="data:,">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -14,12 +15,28 @@
   #wrap{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
     padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
   canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;background:#000}
-  #pad{position:relative;flex:0 0 auto;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
-    gap:4px;margin-top:6px}
-  #pad button{background:#15153a;border:2px solid #3b3bff;border-radius:10px;color:#ffe600;font-size:22px;font-weight:bold;
-    padding:0;touch-action:none;font-family:inherit}
-  #pad button:active,#pad button.on{background:#3b3bff;color:#fff}
-  #pad .mid{background:transparent;border:none}
+  #pad{position:relative;flex:0 0 auto;box-sizing:border-box;width:156px;height:156px;margin-top:10px;border-radius:50%;
+    background:radial-gradient(circle,rgba(20,20,75,.35) 0 30%,rgba(25,25,110,.32) 31% 69%,rgba(33,33,255,.22) 70%);
+    border:3px solid rgba(70,70,255,.85);box-shadow:0 0 0 3px rgba(0,0,0,.8),0 0 0 5px rgba(33,33,255,.3),inset 0 0 18px rgba(33,33,255,.25);
+    touch-action:none;cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;outline:none}
+  #pad.active{border-color:rgba(120,120,255,1);background-color:rgba(33,33,255,.12)}
+  #pad .mark{position:absolute;color:rgba(255,230,0,.45);font-size:11px;line-height:1;pointer-events:none;font-family:monospace}
+  #pad .mark.on{color:#ffe600;text-shadow:0 0 6px #ffe600}
+  #pad .mark[data-d=up]{top:6px;left:50%;transform:translateX(-50%)}
+  #pad .mark[data-d=down]{bottom:6px;left:50%;transform:translateX(-50%)}
+  #pad .mark[data-d=left]{left:7px;top:50%;transform:translateY(-50%)}
+  #pad .mark[data-d=right]{right:7px;top:50%;transform:translateY(-50%)}
+  #joy-knob{position:absolute;left:31%;top:31%;width:38%;height:38%;box-sizing:border-box;border-radius:50%;pointer-events:none;
+    background:radial-gradient(circle at 35% 30%,rgba(255,245,150,.85),rgba(255,230,0,.62) 45%,rgba(200,150,0,.60));
+    border:2px solid rgba(255,246,160,.9);box-shadow:0 3px 0 rgba(120,90,0,.7),0 0 12px rgba(255,230,0,.25);
+    transition:transform .16s cubic-bezier(.2,1.5,.4,1);will-change:transform}
+  #pad.active #joy-knob{transition:none}
+  html,body{overscroll-behavior:none}
+  #wrap{box-sizing:border-box}
+  #wrap.landscape{flex-direction:row;align-items:center}
+  #wrap.landscape #pad{position:fixed;right:max(18px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));margin:0;z-index:5}
+  #wrap.landscape #bar{position:fixed;left:max(12px,env(safe-area-inset-left));bottom:12px;flex-direction:column;z-index:5}
+  canvas{touch-action:none}
   #bar{flex:0 0 auto;display:flex;gap:10px;margin-top:4px;font-size:12px}
   #bar button{background:#111;color:#ffb852;border:1px solid #555;border-radius:6px;padding:3px 8px;font-family:inherit;font-size:12px}
   #hint{flex:0 0 auto;color:#777;font-size:11px;margin-top:3px;text-align:center}
@@ -28,13 +45,12 @@
 <body>
 <div id="wrap">
   <canvas id="c" width="224" height="288"></canvas>
-  <div id="pad">
-    <span></span><button data-d="up" aria-label="Arriba">▲</button><span></span>
-    <button data-d="left" aria-label="Izquierda">◀</button><span class="mid"></span><button data-d="right" aria-label="Derecha">▶</button>
-    <span></span><button data-d="down" aria-label="Abajo">▼</button><span></span>
+  <div id="pad" role="group" aria-label="Joystick virtual">
+    <span class="mark" data-d="up">▲</span><span class="mark" data-d="left">◀</span><span class="mark" data-d="right">▶</span><span class="mark" data-d="down">▼</span>
+    <div id="joy-knob"></div>
   </div>
   <div id="bar"><button id="snd">🔊 SONIDO</button><button id="pse">⏸ PAUSA</button></div>
-  <div id="hint">Flechas / WASD · desliza el dedo · cruceta</div>
+  <div id="hint">Flechas / WASD · desliza el dedo · joystick</div>
 </div>
 <script>
 "use strict";
@@ -241,22 +257,83 @@ function togglePause(){ if(S.mode==='play'||S.mode==='ready'){ S.paused=!S.pause
 
 // swipe
 let ts=null;
-cv.addEventListener('touchstart',e=>{ audio.unlock(); const t=e.changedTouches[0]; ts={x:t.clientX,y:t.clientY,done:false}; e.preventDefault(); if(S.mode==='title') startGame(); else if(S.mode==='gameover'&&S.gameOverTimer>60) S.mode='title'; },{passive:false});
-cv.addEventListener('touchmove',e=>{ if(!ts) return; const t=e.changedTouches[0]; const dx=t.clientX-ts.x, dy=t.clientY-ts.y;
+cv.addEventListener('touchstart',e=>{ audio.unlock(); const t=e.changedTouches[0]; if(!ts) ts={id:t.identifier,x:t.clientX,y:t.clientY,done:false}; e.preventDefault(); if(S.mode==='title') startGame(); else if(S.mode==='gameover'&&S.gameOverTimer>60) S.mode='title'; },{passive:false});
+cv.addEventListener('touchmove',e=>{ if(!ts) return; const t=[...e.changedTouches].find(t=>t.identifier===ts.id); if(!t) return; const dx=t.clientX-ts.x, dy=t.clientY-ts.y;
   if(Math.abs(dx)>18||Math.abs(dy)>18){ setWant(Math.abs(dx)>Math.abs(dy)?(dx>0?'right':'left'):(dy>0?'down':'up')); ts.x=t.clientX; ts.y=t.clientY; } e.preventDefault(); },{passive:false});
-cv.addEventListener('touchend',e=>{ ts=null; e.preventDefault(); },{passive:false});
+const endSwipe=e=>{ if(ts && [...e.changedTouches].some(t=>t.identifier===ts.id)) ts=null; if(e.cancelable)e.preventDefault(); };
+cv.addEventListener('touchend',endSwipe,{passive:false});
+cv.addEventListener('touchcancel',endSwipe,{passive:false});
 cv.addEventListener('mousedown',()=>{ audio.unlock(); if(S.mode==='title') startGame(); else if(S.mode==='gameover'&&S.gameOverTimer>60) S.mode='title'; });
 
-// dpad
-document.querySelectorAll('#pad button[data-d]').forEach(b=>{
-  const go=e=>{ e.preventDefault(); audio.unlock(); setWant(b.dataset.d); b.classList.add('on'); };
-  const off=()=>b.classList.remove('on');
-  b.addEventListener('touchstart',go,{passive:false}); b.addEventListener('touchend',off); b.addEventListener('touchcancel',off);
-  b.addEventListener('mousedown',go); b.addEventListener('mouseup',off); b.addEventListener('mouseleave',off);
-});
+// circular virtual joystick
+(()=>{
+  const base=document.getElementById('pad'), knob=document.getElementById('joy-knob');
+  const marks=[...base.querySelectorAll('.mark')];
+  let active=null;
+
+  function highlight(d){ for(const m of marks) m.classList.toggle('on',m.dataset.d===d); }
+  function track(e){
+    const r=base.getBoundingClientRect();
+    const dx=e.clientX-(r.left+r.width/2), dy=e.clientY-(r.top+r.height/2);
+    const len=Math.hypot(dx,dy), radius=r.width/2;
+    const max=Math.max(1,radius-knob.offsetWidth/2-4);
+    const k=len>max?max/len:1;
+    knob.style.transform='translate('+ (dx*k) +'px,'+ (dy*k) +'px)';
+    const dead=Math.max(10,radius*.15);
+    if(len<dead){ highlight(null); return; }
+    const d=Math.abs(dx)>Math.abs(dy)?(dx>0?'right':'left'):(dy>0?'down':'up');
+    highlight(d);
+    // Queue continuously while dragging; releasing keeps the last direction.
+    if(S.mode!=='gameover'){
+      input.want=d;
+      if(S.pac) S.pac.want=d;
+    }
+  }
+  function release(e){
+    if(active===null) return;
+    if(e && e.pointerId!==undefined && e.pointerId!==active) return;
+    const id=active; active=null;
+    try{ if(base.hasPointerCapture(id)) base.releasePointerCapture(id); }catch(_){}
+    base.classList.remove('active');
+    knob.style.transform='translate(0px,0px)';
+    highlight(null);
+  }
+  base.addEventListener('pointerdown',e=>{
+    e.preventDefault();
+    if(active!==null) return;
+    if(e.pointerType==='mouse' && e.button!==0) return;
+    audio.unlock();
+    active=e.pointerId;
+    try{ base.setPointerCapture(e.pointerId); }catch(_){}
+    base.classList.add('active');
+    if(S.mode==='title') startGame();
+    else if(S.mode==='gameover' && S.gameOverTimer>60) S.mode='title';
+    track(e);
+  });
+  // Window listeners keep following the same finger even outside the base.
+  window.addEventListener('pointermove',e=>{
+    if(active===null || e.pointerId!==active) return;
+    if(e.cancelable) e.preventDefault();
+    track(e);
+  },{passive:false});
+  window.addEventListener('pointerup',e=>{ if(e.pointerId===active){ if(e.cancelable)e.preventDefault(); release(e); } },{passive:false});
+  window.addEventListener('pointercancel',release);
+  base.addEventListener('lostpointercapture',release);
+  window.addEventListener('blur',()=>release());
+  document.addEventListener('visibilitychange',()=>{ if(document.hidden) release(); });
+
+  for(const type of ['touchstart','touchmove','touchend']){
+    base.addEventListener(type,e=>{ if(e.cancelable) e.preventDefault(); },{passive:false});
+  }
+  base.addEventListener('contextmenu',e=>e.preventDefault());
+  base.addEventListener('dragstart',e=>e.preventDefault());
+})();
+
 document.getElementById('snd').addEventListener('click',()=>{audio.unlock(); toggleSound();});
 document.getElementById('pse').addEventListener('click',()=>{audio.unlock(); togglePause();});
-document.addEventListener('touchmove',e=>{ if(e.target===document.body||e.target.id==='wrap') e.preventDefault(); },{passive:false});
+document.addEventListener('touchmove',e=>{ if(e.cancelable) e.preventDefault(); },{passive:false});
+for(const type of ['gesturestart','gesturechange','gestureend']) document.addEventListener(type,e=>e.preventDefault(),{passive:false});
+document.addEventListener('dblclick',e=>e.preventDefault(),{passive:false});
 
 /* ---------- audio (chiptune via WebAudio) ---------- */
 const audio={
@@ -852,23 +929,31 @@ function renderTitle(){
 
 /* ---------- layout ---------- */
 function layout(){
+  const wrap=document.getElementById('wrap');
   const pad=document.getElementById('pad'), bar=document.getElementById('bar'), hint=document.getElementById('hint');
-  const vw=window.innerWidth, vh=window.innerHeight;
+  const cs=getComputedStyle(wrap);
+  const vw=window.innerWidth-(parseFloat(cs.paddingLeft)||0)-(parseFloat(cs.paddingRight)||0);
+  const vh=window.innerHeight-(parseFloat(cs.paddingTop)||0)-(parseFloat(cs.paddingBottom)||0);
   const landscape = vw>vh && vh<520;
-  let availW=vw, availH=vh;
+  wrap.classList.toggle('landscape',landscape);
   if(landscape){
-    pad.style.display='none'; hint.style.display='none';
-    const s=Math.min(vw/W, vh/H);
+    pad.style.display='block'; hint.style.display='none';
+    const ps=Math.max(140,Math.min(156,vh-36));
+    pad.style.width=ps+'px'; pad.style.height=ps+'px';
+    // Leave room beside the maze for the joystick and buttons.
+    const room=vw-2*(ps+20);
+    const s=Math.min((room>vw*.45?room:vw)/W,vh/H);
     cv.style.width=Math.floor(W*s)+'px'; cv.style.height=Math.floor(H*s)+'px';
-    document.getElementById('wrap').style.justifyContent='center';
+    wrap.style.justifyContent='space-evenly';
     return;
   }
-  pad.style.display='grid'; hint.style.display='block';
-  const reserved=bar.offsetHeight+hint.offsetHeight+18;
-  const padSize=Math.max(120, Math.min(190, Math.floor((vh-reserved-vw*H/W))));
-  const ps=Math.max(110, Math.min(180, padSize));
-  pad.style.width=ps*1.25+'px'; pad.style.height=ps+'px';
-  const s=Math.min(vw/W, (vh-reserved-ps)/H);
+  wrap.style.justifyContent='flex-start';
+  pad.style.display='block'; hint.style.display='block';
+  const reserved=bar.offsetHeight+hint.offsetHeight+28;
+  const free=vh-reserved-vw*H/W;
+  const ps=Math.round(Math.max(140,Math.min(168,free>0?free:140)));
+  pad.style.width=ps+'px'; pad.style.height=ps+'px';
+  const s=Math.max(.1,Math.min(vw/W,(vh-reserved-ps)/H));
   cv.style.width=Math.floor(W*s)+'px'; cv.style.height=Math.floor(H*s)+'px';
 }
 window.addEventListener('resize',layout); window.addEventListener('orientationchange',()=>setTimeout(layout,200));
