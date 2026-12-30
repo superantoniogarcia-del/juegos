@@ -268,7 +268,7 @@ function drawPixelSprite(grid, pal, cx, cy, scale = 1) {
 const audio = {
   ctx: null, enabled: true, humTimer: 0, humPhase: 0,
   unlock() {
-    if (!this.enabled) return;
+    if (!this.enabled || ATTRACT.active) return;
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (AC) this.ctx = new AC();
@@ -432,7 +432,7 @@ const S = {
 try { S.high = parseInt(localStorage.getItem('galaxiancurva_high') || '0', 10) || 0; } catch (e) {}
 function addScore(pts) {
   S.score += pts;
-  if (S.score > S.high) {
+  if (!ATTRACT.active && S.score > S.high) {
     S.high = S.score;
     try { localStorage.setItem('galaxiancurva_high', String(S.high)); } catch (e) {}
   }
@@ -509,6 +509,8 @@ function createFormation() {
 }
 
 function startGame() {
+  if (ATTRACT.active && !ATTRACT.starting) attractStop();
+  if (!ATTRACT.active && ATTRACT.suspended) attractResumeAudio();
   audio.unlock();
   S.score = 0;
   S.lives = 3;
@@ -524,6 +526,7 @@ function startGame() {
 }
 
 function showTitle() {
+  if (ATTRACT.active) attractStop();
   pickTitleFaces();
   S.mode = 'title';
   S.timer = 0;
@@ -561,6 +564,7 @@ window.addEventListener('keyup', e => {
 });
 
 function togglePause(force) {
+  if (ATTRACT.active) return;
   if (S.mode === 'title' || S.mode === 'gameover') return;
   S.paused = typeof force === 'boolean' ? force : !S.paused;
   document.getElementById('pse').textContent = S.paused ? '▶ SEGUIR' : '⏸ PAUSA';
@@ -762,7 +766,7 @@ function updateStars() {
   }
 }
 
-function update() {
+function updateCoreSimulation() {
   S.frame++;
   updateStars();
   if (S.paused) return;
@@ -820,13 +824,18 @@ function update() {
   if (S.player.invuln > 0) S.player.invuln--;
 
   // Player movement
+  if (ATTRACT.active) updateGalaxianDemo();
   const moveSpeed = 1.7;
   let dir = 0;
   if (keys.left) dir -= 1;
   if (keys.right) dir += 1;
   if (dir === 0 && touchSteer !== 0) dir = touchSteer;
   if (dir !== 0) {
+    const beforeDemoX = S.player.x;
     S.player.x = Math.max(12, Math.min(W - 12, S.player.x + dir * moveSpeed));
+    if (ATTRACT.active && Math.abs(S.player.x - beforeDemoX) >= Math.abs(GALAI.target - beforeDemoX)) {
+      S.player.x = GALAI.target;
+    }
   }
 
   // Player shot (one shot on screen at a time)
@@ -1213,6 +1222,7 @@ function render() {
     ctx.fillRect(54, 122, 116, 22);
     text('PAUSA', 112, 129, '#ffe600', 'center');
   }
+  drawDemoLabel();
 }
 
 /* ---------- Responsive Layout & Full-DPI Backing Canvas ---------- */
@@ -1277,6 +1287,343 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
+/* ---------- Arcade attract mode ---------- */
+const ATTRACT = {
+  active:false, starting:false, idle:0, frames:0, over:0,
+  mode:'title', savedSound:true, suspended:false
+};
+
+function attractPauseLabel(){
+  document.getElementById('pse').textContent=S.paused?'▶ SEGUIR':'⏸ PAUSA';
+}
+function attractStop(){
+  if(!ATTRACT.active)return;
+  ATTRACT.active=false;
+  audio.enabled=ATTRACT.savedSound;
+  S.paused=false;
+  attractPauseLabel();
+  attractClearControls();
+}
+function attractStart(){
+  if(S.paused || ATTRACT.active)return;
+  attractClearControls();
+  ATTRACT.savedSound=audio.enabled;
+  if(audio.stopAll)audio.stopAll();
+  audio.enabled=false;
+  ATTRACT.active=true;
+  ATTRACT.frames=0;ATTRACT.over=0;ATTRACT.idle=0;
+  if(audio.ctx && audio.ctx.state==='running'){
+    ATTRACT.suspended=true;
+    try{const p=audio.ctx.suspend();if(p&&p.catch)p.catch(()=>{});}catch(e){}
+  }
+  ATTRACT.starting=true;
+  try{startGame();}finally{ATTRACT.starting=false;}
+  S.paused=false;
+  attractPauseLabel();
+  attractShortenReady();
+  attractInitAI();
+}
+function attractToTitle(){
+  attractStop();
+  attractClearControls();
+  S.paused=false;attractPauseLabel();
+  attractTitle();
+  ATTRACT.idle=0;ATTRACT.mode='title';
+}
+function attractResumeAudio(){
+  if(ATTRACT.active)return;
+  audio.unlock();
+  ATTRACT.suspended=false;
+}
+function attractExitToPlay(){
+  attractStop();
+  attractClearControls();
+  S.paused=false;attractPauseLabel();
+  ATTRACT.idle=0;
+  attractResumeAudio();
+  startGame();
+  ATTRACT.mode=S.mode;
+}
+function attractTick(){
+  if(ATTRACT.active){
+    S.paused=false;
+    ATTRACT.frames++;
+    if(S.mode==='gameover')ATTRACT.over++;
+    if(ATTRACT.frames>=35*60 || ATTRACT.over>=120)attractToTitle();
+    return;
+  }
+  // A paused real game must remain paused indefinitely.
+  if(S.paused)return;
+  if(S.mode==='title'||S.mode==='gameover'){
+    if(ATTRACT.mode!==S.mode){ATTRACT.idle=0;ATTRACT.mode=S.mode;}
+    ATTRACT.idle++;
+    if(S.mode==='title' && ATTRACT.idle>=5*60)attractStart();
+    else if(S.mode==='gameover' && ATTRACT.idle>=18*60)attractToTitle();
+  }else{
+    ATTRACT.idle=0;ATTRACT.mode=S.mode;
+  }
+}
+function drawDemoLabel(){
+  if(!ATTRACT.active)return;
+  ctx.save();
+  const y=ATTRACT_LABEL_Y;
+  ctx.fillStyle='rgba(0,0,0,0.82)';
+  ctx.fillRect(42,y,140,22);
+  ctx.strokeStyle='#ffe600';ctx.lineWidth=0.6;
+  ctx.strokeRect(42,y,140,22);
+  ctx.textAlign='center';ctx.textBaseline='top';
+  ctx.fillStyle='#ffe600';ctx.font='bold 9px "Courier New",Courier,monospace';
+  ctx.fillText('DEMO',112,y+1.5);
+  ctx.fillStyle='#ffffff';ctx.font='bold 8px "Courier New",Courier,monospace';
+  ctx.fillText('PULSA PARA JUGAR',112,y+12);
+  ctx.restore();
+}
+(()=>{
+  let consumePointer=false, consumeTimer=null, heldKey=null;
+  const consume=e=>{
+    e.stopImmediatePropagation();
+    if(e.cancelable && e.type!=='pointerdown')e.preventDefault();
+  };
+  const activity=()=>{
+    if(!ATTRACT.active&&!S.paused&&(S.mode==='title'||S.mode==='gameover'))ATTRACT.idle=0;
+  };
+  window.addEventListener('keydown',e=>{
+    const k=e.code||e.key;
+    if(ATTRACT.active){
+      heldKey=k;
+      e.stopImmediatePropagation();
+      if(['Space','Enter','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Tab'].includes(e.code)||e.key===' ')e.preventDefault();
+      attractExitToPlay();
+      return;
+    }
+    if(heldKey!==null){
+      if(k===heldKey&&e.repeat){
+        e.stopImmediatePropagation();
+        if(e.cancelable)e.preventDefault();
+        return;
+      }
+      heldKey=null;
+    }
+    activity();
+  },true);
+  window.addEventListener('keyup',e=>{
+    if(heldKey!==null && (e.code||e.key)===heldKey){
+      heldKey=null;
+      e.stopImmediatePropagation();
+      if(e.cancelable)e.preventDefault();
+    }
+  },true);
+
+  const begin=e=>{
+    if(ATTRACT.active){
+      clearTimeout(consumeTimer);
+      consumePointer=true;
+      consume(e);
+      attractExitToPlay();
+      return;
+    }
+    if(e.type==='pointerdown'){
+      consumePointer=false;
+      clearTimeout(consumeTimer);
+    }else if(consumePointer){
+      consume(e);
+      return;
+    }
+    activity();
+  };
+  window.addEventListener('pointerdown',begin,true);
+  window.addEventListener('touchstart',begin,{capture:true,passive:false});
+  window.addEventListener('mousedown',begin,true);
+
+  for(const type of ['pointerup','pointercancel','touchend','touchcancel','mouseup','click','auxclick','contextmenu']){
+    window.addEventListener(type,e=>{
+      if(ATTRACT.active&&(type==='click'||type==='auxclick')){
+        consume(e);attractExitToPlay();return;
+      }
+      if(!consumePointer)return;
+      consume(e);
+      if(type==='pointerup'||type==='touchend'||type==='mouseup'||type==='click')attractResumeAudio();
+      if(type==='click'||type==='auxclick'){
+        consumePointer=false;clearTimeout(consumeTimer);
+      }else{
+        clearTimeout(consumeTimer);
+        consumeTimer=setTimeout(()=>{consumePointer=false;},800);
+      }
+    },{capture:true,passive:false});
+  }
+  for(const type of ['pointermove','touchmove']){
+    window.addEventListener(type,e=>{if(consumePointer)consume(e);},{capture:true,passive:false});
+  }
+})();
+window.ATTRACT_MODE={
+  get active(){return ATTRACT.active;},
+  get idle(){return ATTRACT.idle;},
+  get frames(){return ATTRACT.frames;},
+  start:attractStart
+};
+
+const ATTRACT_LABEL_Y=143;
+let GALAI={target:112,enemy:null,clock:0,dir:0};
+function attractClearControls(){
+  keys.left=false;keys.right=false;keys.fire=false;
+  touchSteer=0;touchFire=false;
+  trackTouchId=null;cvDragId=null;
+  track.classList.remove('active');fireBtn.classList.remove('pressed');setKnob(0);
+}
+function attractTitle(){showTitle();}
+function attractShortenReady(){if(S.mode==='ready')S.timer=Math.min(S.timer,45);}
+function attractInitAI(){GALAI={target:S.player.x,enemy:null,clock:0,dir:0};}
+
+function galPredict(e,t){
+  if(e.state==='formation'){
+    let vx=S.formDir*S.formSpeed;
+    const members=S.enemies.filter(o=>o.alive&&o.state==='formation');
+    let minC=e.col,maxC=e.col;
+    for(const o of members){if(o.col<minC)minC=o.col;if(o.col>maxC)maxC=o.col;}
+    // Use a linear approximation; individual checks below are only for short flights.
+    let fx=S.formX;
+    if(t<=60){
+      for(let i=0;i<Math.round(t);i++){
+        fx+=vx;
+        if(fx+minC*FORM_DX<14){fx=14-minC*FORM_DX;vx=Math.abs(vx);}
+        if(fx+maxC*FORM_DX>W-14){fx=W-14-maxC*FORM_DX;vx=-Math.abs(vx);}
+      }
+    }else fx+=vx*t;
+    return {x:fx+e.col*FORM_DX,y:e.y};
+  }
+  return {x:e.x+(e.vx||0)*t,y:e.y+(e.vy||0)*t};
+}
+
+function galLead(e){
+  let t=Math.max(0,(S.player.y-10-e.y)/4.8);
+  let p=galPredict(e,t);
+  for(let i=0;i<2;i++){
+    if(e.state!=='formation'){
+      t=Math.max(0,(S.player.y-10-e.y)/Math.max(2,4.8+(e.vy||0)));
+    }
+    p=e.state==='formation'?p:{x:e.x+(e.vx||0)*t,y:e.y+(e.vy||0)*t};
+  }
+  return p;
+}
+
+function galDanger(candidate){
+  const start=S.player.x;
+  let danger=0;
+  const threats=[];
+  for(const b of S.bombs){
+    if(b.y>S.player.y+8)continue;
+    threats.push({x:b.x,y:b.y,vx:b.vx,vy:b.vy,rx:11,ry:11,weight:1,diver:false});
+  }
+  for(const e of S.enemies){
+    if(!e.alive||e.state==='formation')continue;
+    if(e.y<105||e.y>S.player.y+12)continue;
+    threats.push({x:e.x,y:e.y,vx:e.vx||0,vy:e.vy||0,rx:17,ry:16,weight:1.3,diver:e.state==='dive'});
+  }
+  if(!threats.length)return 0;
+  for(let t=0;t<=64;t+=2){
+    let px=start+Math.sign(candidate-start)*Math.min(Math.abs(candidate-start),1.7*t);
+    for(const q of threats){
+      const ty=q.y+q.vy*t;
+      let tx=q.x+q.vx*t;
+      if(q.diver && t>12){
+        // Diving enemies gradually steer toward the player's position.
+        tx=q.x+q.vx*12+(q.vx*0.5+(px-q.x)*0.012)*(t-12);
+      }
+      const dy=Math.abs(ty-S.player.y);
+      if(dy>q.ry)continue;
+      const dx=Math.abs(tx-px);
+      if(dx<q.rx+7){
+        const overlap=dx<=q.rx?1:1-(dx-q.rx)/7;
+        danger+=q.weight*overlap*(dx<=q.rx?180:22)/(1+t/50);
+      }
+    }
+  }
+  return danger;
+}
+
+function galShotHits(x){
+  if(!S.player.alive)return false;
+  for(const e of S.enemies){
+    if(!e.alive||e.y>=S.player.y-8)continue;
+    let t=Math.max(0,(S.player.y-10-e.y)/4.8);
+    const p=galLead(e);
+    if(Math.abs(p.x-x)>6.5)continue;
+    // Refine using a short simulation along the shot path.
+    let ex=e.x,ey=e.y;
+    let sy=S.player.y-10-4.8;
+    const flight=e.state==='formation'?t:Math.max(0,(S.player.y-10-e.y)/Math.max(2,4.8+(e.vy||0)));
+    for(let i=1;i<=55;i++){
+      if(e.state==='formation'){
+        const f=flight>0?Math.min(1,i/flight):1;
+        ex=e.x+(p.x-e.x)*f;
+      }else{
+        ex=e.x+(e.vx||0)*i;ey=e.y+(e.vy||0)*i;
+      }
+      if(Math.abs(sy-ey)<=7&&Math.abs(x-ex)<=6.2)return true;
+      sy-=4.8;
+      if(sy<18)break;
+    }
+  }
+  return false;
+}
+
+function updateGalaxianDemo(){
+  const p=S.player;
+  keys.left=false;keys.right=false;keys.fire=false;
+  if(!p.alive)return;
+  const alive=S.enemies.filter(e=>e.alive&&e.y>12&&e.y<p.y-8);
+
+  if(GALAI.clock--<=0 || !GALAI.enemy || !GALAI.enemy.alive){
+    GALAI.clock=5;
+    let best=null,bestCost=Infinity,bestAim=p.x;
+    for(const e of alive){
+      const lead=galLead(e);
+      if(lead.x<4||lead.x>W-4)continue;
+      let cost=Math.abs(lead.x-p.x)*0.55+(p.y-e.y)*0.035;
+      if(e.state!=='formation')cost-=18;
+      if(e.type==='flagship')cost-=5;
+      if(e===GALAI.enemy)cost-=16;
+      if(cost<bestCost){bestCost=cost;best=e;bestAim=lead.x;}
+    }
+    GALAI.enemy=best;
+    bestAim=Math.max(12,Math.min(W-12,bestAim));
+
+    const candidates=new Set([12,W-12,p.x,bestAim,GALAI.target]);
+    for(let x=16;x<=208;x+=8)candidates.add(x);
+    let choice=p.x,choiceCost=Infinity;
+    for(const x of candidates){
+      if(x<12||x>W-12)continue;
+      const delta=x-p.x;
+      let cost=Math.abs(x-bestAim)*0.65+Math.abs(delta)*0.20;
+      cost+=galDanger(x);
+      if(Math.abs(delta)>1&&GALAI.dir!==0&&Math.sign(delta)!==GALAI.dir)cost+=1.8;
+      if(x<20||x>204)cost+=3;
+      if(cost<choiceCost){choiceCost=cost;choice=x;}
+    }
+    GALAI.target=choice;
+  }
+
+  const dx=GALAI.target-p.x;
+  if(Math.abs(dx)>0.85){
+    // Normal movement applies the same speed; the exact final remainder is
+    // clamped after movement by the caller.
+    if(dx<0){keys.left=true;GALAI.dir=-1;}
+    else{keys.right=true;GALAI.dir=1;}
+  }else GALAI.dir=0;
+
+  if(!S.shot){
+    // Fire according to the position the ship will have after this frame.
+    let nx=p.x;
+    if(keys.left)nx=Math.max(GALAI.target,p.x-1.7);
+    if(keys.right)nx=Math.min(GALAI.target,p.x+1.7);
+    keys.fire=galShotHits(nx);
+  }
+}
+
+function update(){
+  attractTick();
+  updateCoreSimulation();
+}
 /* debug/testing API */
 window.__step = update;
 window.GALAXIAN = {
