@@ -9,7 +9,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22><rect width=%2232%22 height=%2232%22 fill=%22%23000%22/><circle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%23fff%22/><text x=%2216%22 y=%2222%22 font-size=%2218%22 font-weight=%22bold%22 text-anchor=%22middle%22 fill=%22%23000%22>F</text></svg>">
 <meta name="description" content="FAKETOSHIAN: clon del arcade Galaxian (1979). Craig Wright pilota la nave y los enemigos llevan caras de figuras de Bitcoin.">
 <title>FAKETOSHIAN · Arcade 1979</title>
-<meta name="galaxian-build" content="faketoshian-20261230-faces2">
+<meta name="galaxian-build" content="faketoshian-20261230-ufo">
 <style>
   html,body{margin:0;padding:0;height:100%;background:#000;color:#fff;font-family:"Courier New",Courier,monospace;overflow:hidden;
     -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;touch-action:none;overscroll-behavior:none}
@@ -337,6 +337,44 @@ const audio = {
     osc.start(t0); lfo.start(t0);
     osc.stop(t0 + 0.56); lfo.stop(t0 + 0.56);
   },
+  ufoVoice: null,
+  startUfo() {
+    if (this.ufoVoice || !this.enabled || !this.ctx || ATTRACT.active) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const depth = this.ctx.createGain();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(720, t);
+    lfo.type = 'triangle';
+    lfo.frequency.setValueAtTime(8, t);
+    depth.gain.setValueAtTime(190, t);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.032, t + 0.04);
+    lfo.connect(depth); depth.connect(osc.frequency);
+    osc.connect(gain); gain.connect(this.ctx.destination);
+    osc.start(t); lfo.start(t);
+    this.ufoVoice = { osc, lfo, gain, depth };
+  },
+  stopUfo() {
+    const v = this.ufoVoice;
+    if (!v) return;
+    this.ufoVoice = null;
+    const t = this.ctx.currentTime;
+    v.gain.gain.cancelScheduledValues(t);
+    v.gain.gain.setValueAtTime(Math.max(0.0001, v.gain.gain.value), t);
+    v.gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.025);
+    v.osc.stop(t + 0.03); v.lfo.stop(t + 0.03);
+  },
+  syncUfo() {
+    if (S.ufo && S.mode === 'play' && !S.paused && this.enabled && !ATTRACT.active) this.startUfo();
+    else this.stopUfo();
+  },
+  ufoHit() {
+    this.noise(0.4, 0.17, 1100, 0.9);
+    [988, 1319, 1568].forEach((f, i) => this.tone(f, 0.13, 'square', 0.055, i * 0.07));
+  },
   hit(isFlagship = false) {
     this.noise(isFlagship ? 0.28 : 0.16, isFlagship ? 0.16 : 0.11, isFlagship ? 900 : 720, 1.0);
     this.tone(isFlagship ? 520 : 340, isFlagship ? 0.22 : 0.12, 'sawtooth', 0.07, 0, 95);
@@ -370,6 +408,7 @@ const audio = {
 
 function toggleSound() {
   audio.enabled = !audio.enabled;
+  audio.syncUfo();
   document.getElementById('snd').textContent = audio.enabled ? '🔊 SONIDO' : '🔇 SILENCIO';
   try { localStorage.setItem('faketoshian_sound', audio.enabled ? '1' : '0'); } catch (e) {}
 }
@@ -402,7 +441,7 @@ function balancedFaces(count) {
 
 /* ---------- Game State ---------- */
 const PLAYER_Y = 224;
-const FORM_DX = 16, FORM_DY = 13, FORM_TOP = 42;
+const FORM_DX = 16, FORM_DY = 13, FORM_TOP = 51;
 
 const S = {
   mode: 'title', // 'title' | 'ready' | 'play' | 'dying' | 'stageclear' | 'gameover'
@@ -418,7 +457,12 @@ const S = {
   formDir: 1,
   formSpeed: 0.34,
   player: { x: W / 2, y: PLAYER_Y, alive: true, invuln: 0 },
-  shot: null,      // { x, y }
+  shots: [],       // up to 3 { x, y }
+  shotCooldown: 0,
+  ufo: null,
+  ufoTimer: 22 * 60,
+  ufoDir: 1,
+  ufoSpawns: 0,
   enemies: [],
   bombs: [],       // { x, y, vx, vy }
   explosions: [],  // { x, y, t, max, player }
@@ -428,6 +472,15 @@ const S = {
   titleFaces: [],
   chargeMode: false
 };
+
+const MAX_SHOTS = 3, SHOT_SPEED = 4.8, SHOT_COOLDOWN = 8;
+const UFO_Y = 30.5, UFO_RADIUS = 9.2;
+// Compatibility with scripts that inspect or set the first active shot.
+Object.defineProperty(S, 'shot', {
+  get() { return this.shots.find(sh => !sh.dead) || null; },
+  set(v) { this.shots = v ? [v] : []; }
+});
+function ufoDelay() { return Math.round((20 + Math.random() * 5) * 60); }
 
 try { S.high = parseInt(localStorage.getItem('faketoshian_high') || '0', 10) || 0; } catch (e) {}
 function addScore(pts) {
@@ -472,6 +525,7 @@ function createFormation() {
   S.chargeMode = false;
   S.bombs = [];
   S.shot = null;
+  S.shotCooldown = 0;
   S.diveCooldown = Math.max(32, 78 - (S.stage - 1) * 6);
   S.silenceTimer = 0;
 
@@ -519,6 +573,12 @@ function startGame() {
   S.player = { x: W / 2, y: PLAYER_Y, alive: true, invuln: 0 };
   S.explosions = [];
   S.popups = [];
+  S.shotCooldown = 0;
+  S.ufo = null;
+  S.ufoTimer = ufoDelay();
+  S.ufoDir = 1;
+  S.ufoSpawns = 0;
+  audio.stopUfo();
   createFormation();
   S.mode = 'ready';
   S.timer = 110;
@@ -527,6 +587,9 @@ function startGame() {
 
 function showTitle() {
   if (ATTRACT.active) attractStop();
+  S.ufo = null;
+  S.shot = null;
+  audio.stopUfo();
   pickTitleFaces();
   S.mode = 'title';
   S.timer = 0;
@@ -567,6 +630,7 @@ function togglePause(force) {
   if (ATTRACT.active) return;
   if (S.mode === 'title' || S.mode === 'gameover') return;
   S.paused = typeof force === 'boolean' ? force : !S.paused;
+  audio.syncUfo();
   document.getElementById('pse').textContent = S.paused ? '▶ SEGUIR' : '⏸ PAUSA';
 }
 document.getElementById('snd').addEventListener('click', () => { audio.unlock(); toggleSound(); });
@@ -774,6 +838,11 @@ function updateCoreSimulation() {
   if (S.mode === 'title') {
     return;
   }
+  // Include brief transitions in the UFO interval; spawn only during active play.
+  if (S.mode === 'ready' || S.mode === 'stageclear' || S.mode === 'dying') {
+    if (S.ufoTimer > 0) S.ufoTimer--;
+  }
+
   if (S.mode === 'ready') {
     S.timer--;
     if (S.timer <= 0) S.mode = 'play';
@@ -838,15 +907,19 @@ function updateCoreSimulation() {
     }
   }
 
-  // Player shot (one shot on screen at a time)
-  if ((keys.fire || touchFire) && !S.shot && S.player.alive) {
-    S.shot = { x: S.player.x, y: S.player.y - 10 };
+  // Continuous player fire: up to three shots on screen.
+  if (S.shotCooldown > 0) S.shotCooldown--;
+  if ((keys.fire || touchFire) && S.shots.length < MAX_SHOTS && S.shotCooldown <= 0 && S.player.alive) {
+    S.shots.push({ x: S.player.x, y: S.player.y - 10 });
+    S.shotCooldown = SHOT_COOLDOWN;
     audio.shot();
   }
-  if (S.shot) {
-    S.shot.y -= 4.8;
-    if (S.shot.y < 18) S.shot = null;
+  for (const sh of S.shots) {
+    sh.prevY = sh.y;
+    sh.y -= SHOT_SPEED;
   }
+
+  updateUfo();
 
   // Formation sway based on living formation members
   const aliveEnemies = S.enemies.filter(e => e.alive);
@@ -966,9 +1039,10 @@ function updateCoreSimulation() {
     }
 
     // Check player shot hit (authentic compact hitbox)
-    if (S.shot && Math.abs(S.shot.x - e.x) <= 7.5 && Math.abs(S.shot.y - e.y) <= 7) {
+    const hitIndex = S.shots.findIndex(sh => Math.abs(sh.x - e.x) <= 7.5 && Math.abs(sh.y - e.y) <= 7);
+    if (hitIndex >= 0) {
       e.alive = false;
-      S.shot = null;
+      S.shots.splice(hitIndex, 1);
       const pts = enemyScore(e);
       addScore(pts);
       const isFl = e.type === 'flagship';
@@ -991,7 +1065,149 @@ function updateCoreSimulation() {
     }
   }
 
+  checkUfoHit();
+  S.shots = S.shots.filter(sh => sh.y >= 18);
   updateBombs(true);
+}
+
+/* ---------- Mystery Bitcoin UFO ---------- */
+function spawnUfo() {
+  const dir = S.ufoDir;
+  S.ufo = { x: dir > 0 ? -12 : W + 12, y: UFO_Y, dir, speed: 0.58, t: 0 };
+  S.ufoDir = -dir;
+  S.ufoSpawns++;
+  S.ufoTimer = ufoDelay();
+  audio.syncUfo();
+}
+
+function updateUfo() {
+  if (S.ufo) {
+    const u = S.ufo;
+    u.t++;
+    u.x += u.dir * u.speed;
+    if ((u.dir > 0 && u.x > W + 12) || (u.dir < 0 && u.x < -12)) S.ufo = null;
+  }
+  // Count active play time between appearances, independent of stage changes.
+  S.ufoTimer--;
+  if (S.ufoTimer <= 0 && !S.ufo) spawnUfo();
+}
+
+function checkUfoHit() {
+  const u = S.ufo;
+  if (!u) return;
+  const i = S.shots.findIndex(sh => {
+    const prev = sh.prevY === undefined ? sh.y : sh.prevY;
+    return sh.x >= 0 && sh.x <= W &&
+      Math.abs(sh.x - u.x) <= UFO_RADIUS + 0.8 &&
+      Math.min(prev, sh.y) <= u.y + UFO_RADIUS + 2 &&
+      Math.max(prev, sh.y) >= u.y - UFO_RADIUS - 2;
+  });
+  if (i < 0) return;
+  S.shots.splice(i, 1);
+  const scores = [50, 100, 150, 300];
+  const pts = scores[Math.floor(Math.random() * scores.length)];
+  S.ufo = null;
+  audio.stopUfo();
+  audio.ufoHit();
+  const x = Math.max(14, Math.min(W - 14, u.x));
+  S.explosions.push({ x, y: u.y, t: 0, max: 28, player: false, ufo: true });
+  S.popups.push({ x, y: u.y + 4, text: String(pts), color: '#ffe600', t: 90, ufo: true });
+  addScore(pts);
+}
+
+function drawUfoCoin(u) {
+  ctx.save();
+  ctx.translate(u.x, u.y);
+  const phase = u.t * 0.075;
+  const facing = Math.cos(phase);
+  const sx = 0.30 + 0.70 * Math.abs(facing);
+  const r = 8.6;
+  // Metallic edge gives the coin depth as it turns.
+  const edge = (facing >= 0 ? 1 : -1) * 1.5 * (1 - sx) + 0.7;
+  ctx.fillStyle = '#a86400';
+  ctx.beginPath(); ctx.ellipse(edge, 0.45, r * sx, r, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.scale(sx, 1);
+  const grad = ctx.createLinearGradient(-r, -r, r, r);
+  grad.addColorStop(0, '#fff3a0');
+  grad.addColorStop(0.35, '#ffc928');
+  grad.addColorStop(0.7, '#f7931a');
+  grad.addColorStop(1, '#ffe16b');
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = '#ffe875';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = '#a85d00';
+  ctx.lineWidth = 0.65;
+  ctx.beginPath(); ctx.arc(0, 0, r - 1.35, 0, Math.PI * 2); ctx.stroke();
+
+  // Bitcoin symbol: B with two pairs of vertical strokes.
+  ctx.strokeStyle = '#fff9dc';
+  ctx.fillStyle = '#fff9dc';
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.lineWidth = 1.05;
+  ctx.beginPath();
+  ctx.moveTo(-1.6, -5.7); ctx.lineTo(-1.6, -3.8);
+  ctx.moveTo(1.3, -5.7); ctx.lineTo(1.3, -3.8);
+  ctx.moveTo(-1.6, 3.8); ctx.lineTo(-1.6, 5.7);
+  ctx.moveTo(1.3, 3.8); ctx.lineTo(1.3, 5.7);
+  ctx.stroke();
+  ctx.lineWidth = 1.65;
+  ctx.beginPath();
+  ctx.moveTo(-3.5, -3.7); ctx.lineTo(1.1, -3.7);
+  ctx.bezierCurveTo(4.3, -3.7, 4.3, -0.1, 1.1, -0.1);
+  ctx.lineTo(-2.1, -0.1);
+  ctx.moveTo(-2.1, -3.7); ctx.lineTo(-2.1, 3.8);
+  ctx.lineTo(1.5, 3.8);
+  ctx.bezierCurveTo(4.8, 3.8, 4.8, -0.1, 1.1, -0.1);
+  ctx.moveTo(-3.5, 3.8); ctx.lineTo(-2.1, 3.8);
+  ctx.stroke();
+
+  // Sweeping highlight across the coin face.
+  ctx.save();
+  ctx.beginPath(); ctx.arc(0, 0, r - 0.4, 0, Math.PI * 2); ctx.clip();
+  const sweep = ((u.t % 70) / 70) * 38 - 19;
+  ctx.fillStyle = 'rgba(255,255,240,0.38)';
+  ctx.beginPath();
+  ctx.moveTo(sweep - 3, -r); ctx.lineTo(sweep, -r);
+  ctx.lineTo(sweep + 6, r); ctx.lineTo(sweep + 3, r);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.restore();
+
+  // Small glint beside the coin, kept inside the upper corridor.
+  const g = (u.t % 45) / 45;
+  if (g < 0.35) {
+    const a = Math.sin(g / 0.35 * Math.PI);
+    const x = u.x + r * sx + 3;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,245,180,' + a.toFixed(2) + ')';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(x - 1.8 * a, u.y - 4); ctx.lineTo(x + 1.8 * a, u.y - 4);
+    ctx.moveTo(x, u.y - 4 - 1.8 * a); ctx.lineTo(x, u.y - 4 + 1.8 * a);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawUfoEffects() {
+  for (const ex of S.explosions) {
+    if (!ex.ufo) continue;
+    const f = ex.t / ex.max;
+    ctx.save();
+    ctx.globalAlpha = 1 - f;
+    for (let i = 0; i < 12; i++) {
+      const a = i * Math.PI * 2 / 12;
+      const d = 2 + f * 13;
+      ctx.fillStyle = i % 3 === 0 ? '#fff6bd' : i % 3 === 1 ? '#ffcf33' : '#ff8c1a';
+      ctx.fillRect(ex.x + Math.cos(a) * d * 1.3 - 0.9, ex.y + Math.sin(a) * d * 0.65 - 0.9, 1.8, 1.8);
+    }
+    if (f < 0.5) {
+      ctx.fillStyle = '#ffe16b';
+      ctx.beginPath(); ctx.arc(ex.x, ex.y, 6 * (1 - f * 1.5), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
 }
 
 function updateBombs(checkHit) {
@@ -1199,16 +1415,19 @@ function render() {
     if (e.alive && e.state !== 'formation' && e.state !== 'return') drawEnemy(e);
   }
 
+  // Mystery coin travels in its own corridor between the HUD and formation.
+  if (S.ufo) drawUfoCoin(S.ufo);
+
   // Draw player Craig ship
   if (S.player.alive) {
     const blink = S.player.invuln > 0 && Math.floor(S.frame / 4) % 2 === 0;
-    if (!blink) drawCraigShip(S.player.x, S.player.y, 22, !S.shot && S.mode === 'play');
+    if (!blink) drawCraigShip(S.player.x, S.player.y, 22, S.shots.length < MAX_SHOTS && S.mode === 'play');
   }
 
-  // Draw player shot
-  if (S.shot) {
-    ctx.fillStyle = '#ffe600';
-    ctx.fillRect(S.shot.x - 0.8, S.shot.y - 3, 1.6, 6);
+  // Draw player shots
+  ctx.fillStyle = '#ffe600';
+  for (const sh of S.shots) {
+    ctx.fillRect(sh.x - 0.8, sh.y - 3, 1.6, 6);
   }
 
   // Draw enemy bombs
@@ -1221,13 +1440,26 @@ function render() {
 
   // Draw explosions
   for (const ex of S.explosions) {
+    if (ex.ufo) continue;
     const f = Math.min(3, Math.floor((ex.t / ex.max) * 4));
     const pal = { R: '#ff2828', Y: '#ffe600', M: '#e040ff' };
     drawPixelSprite(SPR_EXPLOSION[f], pal, ex.x, ex.y, ex.player ? 2.0 : 1.15);
   }
 
+  drawUfoEffects();
+
   // Draw score popups
   for (const p of S.popups) {
+    // Let the initial explosion show before displaying the bonus in the same spot.
+    if (p.ufo && p.t > 76) continue;
+    if (p.ufo) {
+      ctx.save();
+      ctx.font = 'bold 8px "Courier New",Courier,monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.lineWidth = 1.6; ctx.strokeStyle = '#000';
+      ctx.strokeText(p.text, p.x, p.y - 4);
+      ctx.restore();
+    }
     text(p.text, p.x, p.y - 4, p.color, 'center');
   }
 
@@ -1609,6 +1841,8 @@ function updateGalaxianDemo(){
       if(cost<bestCost){bestCost=cost;best=e;bestAim=lead.x;}
     }
     GALAI.enemy=best;
+    const ufoAim=galUfoAim();
+    if(ufoAim!==null && galPathClear(ufoAim))bestAim=ufoAim;
     bestAim=Math.max(12,Math.min(W-12,bestAim));
 
     const candidates=new Set([12,W-12,p.x,bestAim,GALAI.target]);
@@ -1634,25 +1868,43 @@ function updateGalaxianDemo(){
     else{keys.right=true;GALAI.dir=1;}
   }else GALAI.dir=0;
 
-  if(!S.shot){
+  if(S.shots.length<MAX_SHOTS && S.shotCooldown<=1){
     // Fire according to the position the ship will have after this frame.
     let nx=p.x;
     if(keys.left)nx=Math.max(GALAI.target,p.x-1.7);
     if(keys.right)nx=Math.min(GALAI.target,p.x+1.7);
-    keys.fire=galShotHits(nx);
+    const ufoAim=galUfoAim();
+    keys.fire=galShotHits(nx) || (ufoAim!==null && Math.abs(nx-ufoAim)<=6.5);
   }
+}
+
+function galUfoAim(){
+  const u=S.ufo;
+  if(!u || u.x<0 || u.x>W)return null;
+  const t=Math.max(0,(S.player.y-10-u.y)/SHOT_SPEED);
+  const x=u.x+u.dir*u.speed*t;
+  return x>=0 && x<=W ? x : null;
+}
+function galPathClear(x){
+  if(x<12||x>W-12)return false;
+  for(const e of S.enemies){
+    if(!e.alive)continue;
+    if(Math.abs(galLead(e).x-x)<11 || Math.abs(e.x-x)<9)return false;
+  }
+  return true;
 }
 
 function update(){
   attractTick();
   updateCoreSimulation();
+  audio.syncUfo();
 }
 /* debug/testing API */
 window.__step = update;
 window.GALAXIAN = {
   PARTICIPANTS, FACES, CRAIG, S,
   start: startGame, showTitle, render, createFormation, pickDiver,
-  enemyScore, keys
+  enemyScore, keys, audio, spawnUfo
 };
 </script>
 </body>
